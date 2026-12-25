@@ -1684,7 +1684,12 @@ try {
 	User::store_display_codes( (int) $u_uninstall->ID, array( 'AAAA-BBBB' ) );
 	set_transient( 'twofactor_wp_rl_user_' . $u_uninstall->ID, array( 'failures' => 1 ), 300 );
 	update_option( Github_Updater::OPTION_BLOCKED, array( 'version' => '9.9.9' ), false );
+	update_option( Github_Updater::OPTION_ATTEMPT, array( 'from' => '0.1.5', 'to' => '9.9.9' ), false );
 	set_transient( 'secondseal_github_release_test', array( 'ok' => true ), 300 );
+	$u_site_key = Github_Updater::cache_key();
+	set_site_transient( $u_site_key, array( 'ok' => true, 'release' => array( 'tag_name' => 'v9.9.9' ) ), 300 );
+	set_transient( 'ss_unrelated_transient', 'keep', 300 );
+	update_option( 'ss_unrelated_option', 'keep', false );
 	if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 		define( 'WP_UNINSTALL_PLUGIN', dirname( __DIR__ ) . '/uninstall.php' );
 	}
@@ -1700,6 +1705,25 @@ try {
 			&& '' === (string) get_user_meta( (int) $u_uninstall->ID, User::META_SECRET, true )
 			&& array() === User::methods( (int) $u_uninstall->ID )
 	);
+	$u_site_rows = (int) $wpdb->get_var(
+		$wpdb->prepare(
+			"SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+			$wpdb->esc_like( '_site_transient_secondseal_' ) . '%',
+			$wpdb->esc_like( '_site_transient_timeout_secondseal_' ) . '%'
+		)
+	);
+	$check(
+		'BLUE-10 uninstall removes updater site transient and timeout',
+		false === get_site_transient( $u_site_key )
+			&& false === get_site_option( '_site_transient_timeout_' . $u_site_key )
+			&& 0 === $u_site_rows
+	);
+	$check(
+		'BLUE-10 uninstall keeps unrelated transients and options',
+		'keep' === get_transient( 'ss_unrelated_transient' ) && 'keep' === get_option( 'ss_unrelated_option' )
+	);
+	delete_transient( 'ss_unrelated_transient' );
+	delete_option( 'ss_unrelated_option' );
 } catch ( Throwable $e ) {
 	$check( 'test run completed without exception', false, $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine() );
 }
