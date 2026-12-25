@@ -22,7 +22,7 @@ A second login step that actually fits the site: three interchangeable methods, 
 
 - **No upsell machinery.** No pro tier, no "upgrade to unlock", no dashboard ads.
 - **Three methods, not one.** Authenticator app, email code, or a static password — any combination per user.
-- **Nothing leaves the server.** The QR code is drawn locally; there is no QR API, no telemetry, no account.
+- **Nothing leaves the server by default.** The QR code is drawn locally; there is no QR API, no telemetry, no account. The optional GitHub Releases updater is opt-in.
 - **Readable code.** Small codebase, no framework, no build step; the TOTP core passes the RFC 6238 vectors.
 
 ## Features
@@ -34,7 +34,7 @@ A second login step that actually fits the site: three interchangeable methods, 
 - **Separate verification step** — the second factor gets its own screen after the password, with a five-minute pending login and five attempts. Pending state and per-user/per-IP failure counters update atomically across concurrent requests; repeated failures are rate-limited per user and per IP with exponential backoff, and fresh login attempts are blocked while a lockout is active. Only one pending login per user can finish.
 - **Trusted device (opt-in)** — after a successful check the browser is remembered only when “Trust this browser” is ticked, for 30 days by default. The cookie is bound to the server-side trust epoch and the current password hash, so reset, disable, re-enrollment, a password change, a role-scope change or “Forget trusted devices” revokes every trusted browser for that user. Logout clears the current browser's trust cookie without revoking other devices. Administrators can also revoke a specific user without touching their own trusted browser.
 - **Admin screen** — searchable user list with each account's state, per-user method management, and a one-click reset for a lost phone. Sensitive changes (enable, confirm, disable, reset, backup codes, static password) require the acting user's current password again.
-- **No external calls** — nothing leaves the server. The manual Base32 key and `otpauth://` link always work; QR rendering uses a local bundled script (`assets/qr.js`).
+- **No external calls by default** — nothing leaves the server unless the optional GitHub Releases updater is enabled. The manual Base32 key and `otpauth://` link always work; QR rendering uses a local bundled script (`assets/qr.js`).
 - **Translations** — English source; translations are handled through translate.wordpress.org.
 
 ## Admin controls
@@ -67,6 +67,31 @@ git clone https://github.com/mrmaksymkuba/secondseal.git wp-content/plugins/seco
 ```
 
 Then activate the plugin and open **SecondSeal → Users** to see every account at a glance.
+
+## Updates
+
+The WordPress.org distribution updates through the WordPress.org plugin directory. Its build keeps the optional GitHub Releases updater **disabled by default**, and the plugin does **not** ship an `Update URI` header, so the WordPress.org update flow is never hijacked.
+
+For GitHub-distributed installs, enable the updater in `wp-config.php`:
+
+```php
+define( 'SECONDSEAL_GITHUB_UPDATES', true );
+```
+
+or with a filter (for example in a mu-plugin):
+
+```php
+add_filter( 'secondseal_github_updates_enabled', '__return_true' );
+```
+
+When enabled, WordPress checks `https://api.github.com/repos/mrmaksymkuba/secondseal/releases/latest` (public API, no token, no account) and offers an update only when:
+
+- `tag_name` is semver (`vX.Y.Z` or `X.Y.Z`) and is newer than the installed plugin version;
+- the release has a `.zip` asset (preferring `secondseal.zip`) whose `browser_download_url` is HTTPS on `github.com` or `githubusercontent.com`.
+
+Releases without a valid asset (including the legacy `Release` / `1.0.2` release) are ignored. There is no zipball fallback: a GitHub zipball unpacks to `secondseal-<tag>/`, not `secondseal/`, which would break `Plugin_Upgrader`. The release response is cached for 12 hours (failures for 15 minutes), and a failed version bump suppresses repeat offers for that same version so an update loop cannot start. If a WordPress.org update is already newer, the updater leaves it alone. Filters: `secondseal_github_repository`, `secondseal_github_updates_cache_ttl`, `secondseal_github_updates_error_cache_ttl`.
+
+To publish a release, bump `Version` / `SECONDSEAL_VERSION` / `Stable tag`, commit, then push a `vX.Y.Z` tag (for example `v0.1.5`). `.github/workflows/release.yml` validates that the tag matches the plugin version, runs the checks, builds `secondseal.zip` with `tools/package.ps1` (root folder `secondseal/`), and creates the GitHub Release with the ZIP asset. Do not reuse the old `Release` tag and never ship a release without `secondseal.zip`.
 
 ## For developers
 
@@ -120,6 +145,7 @@ if ( secondseal_is_enabled( $user->ID ) && ! secondseal_check_code( $user->ID, $
 - `secondseal_bypass_2fa_gate` — explicit integration opt-out (only after server-side verification).
 - `secondseal_2fa_required_error` — adjust the `WP_Error` returned outside `wp-login.php`.
 - `secondseal_client_ip` and the `secondseal_rate_limit_*` / `secondseal_challenge_*` / `secondseal_email_*` filters — tune limits and trusted-proxy IP detection (never trust a raw `X-Forwarded-For`; `secondseal_rate_limit_ip_attempts` = 0 disables IP counters for shared NAT).
+- `secondseal_github_updates_enabled` / `secondseal_github_repository` — opt in to GitHub Releases updates for GitHub-distributed installs and optionally override the `owner/repo` source (off by default; see [Updates](#updates)).
 
 The full guide with copy-paste custom form, `wp_login_form()`, WooCommerce and REST examples, plus the template-vs-enforcement boundary, is in [docs/INTEGRATION.md](docs/INTEGRATION.md). The admin page **SecondSeal → For Developers** also contains snippets, a provider skeleton, and a prompt you can hand to an AI coding assistant. More detail in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
@@ -134,6 +160,7 @@ The full guide with copy-paste custom form, `wp_login_form()`, WooCommerce and R
 - The pending login lives in a transient plus an HttpOnly cookie: five minutes, five attempts, no secret in the URL. All one-time-code consumption (TOTP slice, backup, email), pending-login state and failure counters run under a cross-request lock and re-read fresh state, so parallel requests cannot replay a code or lose increments. Repeated failures lock the user/IP with exponential backoff (5 failures per user / 10 per IP per 15 minutes by default); fresh pending logins are capped and only one pending login per user is kept and can finish, and email resends have a persistent cooldown plus a per-window send cap. A successful check clears both the user and IP counters; admin reset/disable-last clears rate-limit, challenge, pending and code state.
 - Trusted-device cookies are opt-in (checkbox on the verification screen, default 30 days, `secondseal_trust_days` can shorten or return `0` to disable), signed with `wp_salt( 'auth' )`, the current password hash and a per-user server-side trust epoch; reset, disable, re-enrollment, password change, changing `enforce_roles` and “Forget trusted devices” rotate the epoch and revoke old cookies. Logout clears the current browser's trust cookie.
 - Multisite: per-user management uses the `edit_user` meta capability plus explicit super-admin/higher-privilege/site-membership checks; `uninstall.php` removes settings/transients/options across all sites and user meta network-wide.
+- Updates: the optional GitHub updater is off by default, uses only the public GitHub API, validates HTTPS GitHub download hosts and release asset ZIPs, and does not override a newer WordPress.org update. No secrets or tokens are stored or sent.
 
 ## Requirements
 

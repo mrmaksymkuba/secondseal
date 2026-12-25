@@ -17,18 +17,24 @@ $secondseal_delete_site_data = static function (): void {
 	global $wpdb;
 
 	delete_option( 'twofactor_wp_settings' );
+	delete_option( 'secondseal_github_update_attempt' );
+	delete_option( 'secondseal_github_update_blocked' );
 
-	$like_transient = $wpdb->esc_like( '_transient_twofactor_wp_' ) . '%';
-	$like_timeout   = $wpdb->esc_like( '_transient_timeout_twofactor_wp_' ) . '%';
+	$like_transient  = $wpdb->esc_like( '_transient_twofactor_wp_' ) . '%';
+	$like_timeout    = $wpdb->esc_like( '_transient_timeout_twofactor_wp_' ) . '%';
+	$like_transient2 = $wpdb->esc_like( '_transient_secondseal_' ) . '%';
+	$like_timeout2   = $wpdb->esc_like( '_transient_timeout_secondseal_' ) . '%';
 
 	// Fetch names first, then delete through the option API so persistent
 	// object caches are invalidated as well as the database rows.
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 	$names = $wpdb->get_col(
 		$wpdb->prepare(
-			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
 			$like_transient,
-			$like_timeout
+			$like_timeout,
+			$like_transient2,
+			$like_timeout2
 		)
 	);
 

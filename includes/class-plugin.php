@@ -22,6 +22,7 @@ final class Plugin {
 	 */
 	public static function boot(): void {
 		Auth::hooks();
+		Github_Updater::hooks();
 
 		add_action( 'update_option_' . self::OPTION, array( self::class, 'on_option_updated' ), 10, 2 );
 

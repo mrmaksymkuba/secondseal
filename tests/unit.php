@@ -27,8 +27,10 @@ if ( ! function_exists( 'wp_salt' ) ) {
 
 require_once dirname( __DIR__ ) . '/includes/class-totp.php';
 require_once dirname( __DIR__ ) . '/includes/class-crypto.php';
+require_once dirname( __DIR__ ) . '/includes/class-github-updater.php';
 
 use SecondSeal\Crypto;
+use SecondSeal\Github_Updater;
 use SecondSeal\Totp;
 
 $passed = 0;
@@ -97,6 +99,26 @@ $cmd = escapeshellarg( PHP_BINARY ) . ' -d disable_functions=openssl_encrypt,ope
 $out = shell_exec( $cmd ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec
 @unlink( $no_openssl_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 $check( 'Crypto fail-closed without OpenSSL (no plain fallback)', '' === trim( (string) $out ), 'got: ' . (string) $out );
+
+// GitHub updater pure helpers: semver parsing, comparison, URL allowlist, asset pick.
+$check( 'GitHub updater parses v-prefixed semver tag', '1.2.3' === Github_Updater::parse_version( 'v1.2.3' ) );
+$check( 'GitHub updater parses bare semver tag', '0.1.5' === Github_Updater::parse_version( '0.1.5' ) );
+$check( 'GitHub updater ignores non-semver tag Release', '' === Github_Updater::parse_version( 'Release' ) );
+$check( 'GitHub updater ignores short/invalid semver tags', '' === Github_Updater::parse_version( 'v1.2' ) && '' === Github_Updater::parse_version( 'v1.2.3-beta' ) && '' === Github_Updater::parse_version( '1.2.3.4' ) );
+$check( 'GitHub updater version comparison', Github_Updater::is_newer( '0.1.5', '0.1.4' ) && ! Github_Updater::is_newer( '0.1.5', '0.1.5' ) && ! Github_Updater::is_newer( '0.1.4', '0.1.5' ) && Github_Updater::is_newer( '0.1.10', '0.1.9' ) );
+$check( 'GitHub updater reached-version check', Github_Updater::is_version_reached( '0.1.5', '0.1.5' ) && Github_Updater::is_version_reached( '0.1.5', '0.1.6' ) && ! Github_Updater::is_version_reached( '0.1.6', '0.1.5' ) && ! Github_Updater::is_version_reached( '0.1.6', '' ) );
+$check( 'GitHub updater allows github.com and githubusercontent.com HTTPS', Github_Updater::is_allowed_download_url( 'https://github.com/mrmaksymkuba/secondseal/releases/download/v0.1.5/secondseal.zip' ) && Github_Updater::is_allowed_download_url( 'https://objects.githubusercontent.com/release/secondseal.zip' ) && Github_Updater::is_allowed_download_url( 'https://release-assets.githubusercontent.com/x/secondseal.zip' ) );
+$check( 'GitHub updater rejects non-HTTPS and lookalike hosts', ! Github_Updater::is_allowed_download_url( 'http://github.com/a/secondseal.zip' ) && ! Github_Updater::is_allowed_download_url( 'https://evilgithub.com/a/secondseal.zip' ) && ! Github_Updater::is_allowed_download_url( 'https://github.com.evil.example/a.zip' ) && ! Github_Updater::is_allowed_download_url( 'https://github.com@evil.example/a.zip' ) && ! Github_Updater::is_allowed_download_url( 'https://github.com:444/a.zip' ) && ! Github_Updater::is_allowed_download_url( '' ) );
+$select_release = array(
+	'assets' => array(
+		array( 'name' => 'notes.txt', 'browser_download_url' => 'https://github.com/a/b/releases/download/v1/notes.txt' ),
+		array( 'name' => 'other.zip', 'browser_download_url' => 'https://github.com/a/b/releases/download/v1/other.zip' ),
+		array( 'name' => 'secondseal.zip', 'browser_download_url' => 'https://github.com/a/b/releases/download/v1/secondseal.zip' ),
+	),
+);
+$check( 'GitHub updater prefers secondseal.zip asset', 'https://github.com/a/b/releases/download/v1/secondseal.zip' === Github_Updater::select_package( $select_release ) );
+$check( 'GitHub updater ignores unsafe asset hosts', '' === Github_Updater::select_package( array( 'assets' => array( array( 'name' => 'secondseal.zip', 'browser_download_url' => 'https://evil.example/secondseal.zip' ) ) ) ) );
+$check( 'GitHub updater does not fall back to zipball', '' === Github_Updater::select_package( array( 'zipball_url' => 'https://api.github.com/repos/a/b/zipball/v1', 'assets' => array() ) ) );
 
 echo "\n{$passed} passed, {$failed} failed\n";
 exit( $failed > 0 ? 1 : 0 );

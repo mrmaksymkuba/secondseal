@@ -35,6 +35,7 @@ use SecondSeal\Admin\Admin as SecondSealAdmin;
 use SecondSeal\Admin\Manager;
 use SecondSeal\Auth;
 use SecondSeal\Crypto;
+use SecondSeal\Github_Updater;
 use SecondSeal\Mailer;
 use SecondSeal\Plugin;
 use SecondSeal\Providers\Static_Provider;
@@ -1394,12 +1395,296 @@ try {
 	$bad_email_auth = wp_authenticate( $u_bad_email->user_login, 'Test-Passw0rd!123' );
 	$check( 'BLUE-01 invalid email for stored email method fails closed', is_wp_error( $bad_email_auth ) && 'secondseal_config_error' === $bad_email_auth->get_error_code() );
 
+	// Optional GitHub Releases updater (0.1.5): off by default, opt-in only.
+	remove_all_filters( 'secondseal_github_updates_enabled' );
+	remove_all_filters( 'secondseal_github_repository' );
+	remove_all_filters( 'pre_http_request' );
+	delete_option( Github_Updater::OPTION_ATTEMPT );
+	delete_option( Github_Updater::OPTION_BLOCKED );
+	Github_Updater::clear_cache();
+
+	$check( 'Update 0.1.5: GitHub updater disabled by default', ! Github_Updater::is_enabled() && ! ( defined( 'SECONDSEAL_GITHUB_UPDATES' ) && SECONDSEAL_GITHUB_UPDATES ) );
+
+	$ss_updater_http = array(
+		'count'    => 0,
+		'url'      => '',
+		'args'     => array(),
+		'response' => null,
+	);
+	add_filter( 'secondseal_github_updates_enabled', '__return_true' );
+	add_filter(
+		'secondseal_github_repository',
+		static function () {
+			return array(
+				'owner' => 'example',
+				'repo'  => 'secondseal-test',
+			);
+		}
+	);
+	add_filter(
+		'pre_http_request',
+		static function ( $preempt, $args, $url ) use ( &$ss_updater_http ) {
+			++$ss_updater_http['count'];
+			$ss_updater_http['url']  = $url;
+			$ss_updater_http['args'] = $args;
+			$response                = $ss_updater_http['response'];
+
+			if ( is_wp_error( $response ) ) {
+				return $response;
+			}
+
+			if ( is_array( $response ) ) {
+				return $response;
+			}
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 500,
+					'message' => 'Error',
+				),
+				'cookies'  => array(),
+				'filename' => null,
+			);
+		},
+		10,
+		3
+	);
+
+	$ss_updater_set = static function ( string $tag, array $assets = array(), int $status = 200, string $body = '', bool $wp_error = false ) use ( &$ss_updater_http ): void {
+		delete_option( Github_Updater::OPTION_ATTEMPT );
+		delete_option( Github_Updater::OPTION_BLOCKED );
+		Github_Updater::clear_cache();
+
+		if ( $wp_error ) {
+			$ss_updater_http['response'] = new WP_Error( 'http_request_failed', 'timeout' );
+
+			return;
+		}
+
+		if ( 200 !== $status ) {
+			$ss_updater_http['response'] = array(
+				'headers'  => array(),
+				'body'     => 'error',
+				'response' => array(
+					'code'    => $status,
+					'message' => 'Error',
+				),
+				'cookies'  => array(),
+				'filename' => null,
+			);
+
+			return;
+		}
+
+		if ( '' === $body ) {
+			$body = wp_json_encode(
+				array(
+					'tag_name'     => $tag,
+					'html_url'     => 'https://github.com/example/secondseal-test/releases/tag/' . $tag,
+					'body'         => "## Changes\n* Test changelog entry",
+					'published_at' => '2026-12-25T00:00:00Z',
+					'assets'       => $assets,
+				)
+			);
+		}
+
+		$ss_updater_http['response'] = array(
+			'headers'  => array(),
+			'body'     => (string) $body,
+			'response' => array(
+				'code'    => 200,
+				'message' => 'OK',
+			),
+			'cookies'  => array(),
+			'filename' => null,
+		);
+	};
+	$ss_updater_asset = static function ( string $name = 'secondseal.zip', string $url = 'https://github.com/example/secondseal-test/releases/download/v9.9.9/secondseal.zip' ): array {
+		return array(
+			array(
+				'name'                 => $name,
+				'browser_download_url' => $url,
+			),
+		);
+	};
+	$ss_updater_transient = static function (): object {
+		return (object) array(
+			'last_checked' => time(),
+			'checked'      => array(),
+			'response'     => array(),
+			'no_update'    => array(),
+			'translations' => array(),
+		);
+	};
+
+	$ss_updater_file    = Github_Updater::plugin_basename();
+	$ss_updater_http['count'] = 0;
+	$ss_updater_set( 'v9.9.9', $ss_updater_asset() );
+	$ss_filtered = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$ss_offer    = $ss_filtered->response[ $ss_updater_file ] ?? null;
+	$check(
+		'Update 0.1.5: newer semver release offers update',
+		is_object( $ss_offer )
+			&& '9.9.9' === $ss_offer->new_version
+			&& 'https://github.com/example/secondseal-test/releases/download/v9.9.9/secondseal.zip' === $ss_offer->package
+			&& $ss_updater_file === $ss_offer->plugin
+	);
+	$ss_headers = array_change_key_case( (array) ( $ss_updater_http['args']['headers'] ?? array() ), CASE_LOWER );
+	$check(
+		'Update 0.1.5: API request has User-Agent, timeout and repo URL',
+		1 === $ss_updater_http['count']
+			&& false !== strpos( $ss_updater_http['url'], '/repos/example/secondseal-test/releases/latest' )
+			&& 8 === (int) ( $ss_updater_http['args']['timeout'] ?? 0 )
+			&& false !== stripos( (string) ( $ss_headers['user-agent'] ?? '' ), 'SecondSeal/' )
+	);
+
+	$ss_filtered_cached = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$ss_cached_release  = get_site_transient( Github_Updater::cache_key() );
+	$check(
+		'Update 0.1.5: cached release avoids second HTTP request',
+		1 === $ss_updater_http['count']
+			&& isset( $ss_filtered_cached->response[ $ss_updater_file ] )
+			&& '9.9.9' === $ss_filtered_cached->response[ $ss_updater_file ]->new_version
+			&& is_array( $ss_cached_release )
+			&& ! empty( $ss_cached_release['ok'] )
+	);
+
+	// Simulate an update attempt that did not change the installed version.
+	update_option(
+		Github_Updater::OPTION_ATTEMPT,
+		array(
+			'from' => '0.1.4',
+			'to'   => '9.9.9',
+			'time' => time(),
+		),
+		false
+	);
+	Github_Updater::on_upgrade_complete(
+		null,
+		array(
+			'type'   => 'plugin',
+			'action' => 'update',
+			'plugin' => $ss_updater_file,
+		)
+	);
+	$ss_blocked = get_option( Github_Updater::OPTION_BLOCKED, array() );
+	$check( 'Update 0.1.5: failed version bump blocks repeat offer', is_array( $ss_blocked ) && '9.9.9' === (string) ( $ss_blocked['version'] ?? '' ) && false === get_option( Github_Updater::OPTION_ATTEMPT ) );
+	$ss_filtered_blocked = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: blocked version is not offered again', empty( $ss_filtered_blocked->response[ $ss_updater_file ] ) );
+
+	// A successful install clears the attempt marker and invalidates the cache.
+	update_option(
+		Github_Updater::OPTION_ATTEMPT,
+		array(
+			'from' => '0.1.4',
+			'to'   => '0.1.5',
+			'time' => time(),
+		),
+		false
+	);
+	Github_Updater::on_upgrade_complete(
+		null,
+		array(
+			'type'   => 'plugin',
+			'action' => 'update',
+			'plugin' => $ss_updater_file,
+		)
+	);
+	$check(
+		'Update 0.1.5: completed install clears attempt, block and cache',
+		false === get_option( Github_Updater::OPTION_ATTEMPT )
+			&& false === get_option( Github_Updater::OPTION_BLOCKED )
+			&& false === get_site_transient( Github_Updater::cache_key() )
+	);
+
+	$ss_updater_set( 'v0.1.5', $ss_updater_asset() );
+	$ss_filtered_same = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: same version not offered', empty( $ss_filtered_same->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'v0.1.4', $ss_updater_asset() );
+	$ss_filtered_old = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: older version not offered', empty( $ss_filtered_old->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'Release', $ss_updater_asset() );
+	$ss_filtered_bad_tag = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: non-semver Release tag ignored even with asset', empty( $ss_filtered_bad_tag->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'Release', array() );
+	$ss_filtered_broken = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: current broken Release/1.0.2 release ignored', empty( $ss_filtered_broken->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'v9.9.9', array() );
+	$ss_filtered_no_asset = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: release without asset not offered (no zipball fallback)', empty( $ss_filtered_no_asset->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'v9.9.9', $ss_updater_asset( 'secondseal.zip', 'https://evil.example/secondseal.zip' ) );
+	$ss_filtered_bad_host = Github_Updater::filter_update_plugins( $ss_updater_transient() );
+	$check( 'Update 0.1.5: asset with untrusted host not offered', empty( $ss_filtered_bad_host->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( 'v9.9.9', array(), 500 );
+	$ss_t500 = $ss_updater_transient();
+	$ss_f500 = Github_Updater::filter_update_plugins( $ss_t500 );
+	$check( 'Update 0.1.5: GitHub 500 fails safely without update', $ss_f500 === $ss_t500 && empty( $ss_f500->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( '', array(), 200, '', true );
+	$ss_ttimeout = $ss_updater_transient();
+	$ss_ftimeout = Github_Updater::filter_update_plugins( $ss_ttimeout );
+	$check( 'Update 0.1.5: HTTP timeout WP_Error fails safely', $ss_ftimeout === $ss_ttimeout && empty( $ss_ftimeout->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( '', array(), 200, 'not-json{' );
+	$ss_tjson = $ss_updater_transient();
+	$ss_fjson = Github_Updater::filter_update_plugins( $ss_tjson );
+	$check( 'Update 0.1.5: invalid JSON fails safely', $ss_fjson === $ss_tjson && empty( $ss_fjson->response[ $ss_updater_file ] ) );
+
+	$ss_updater_set( '', array(), 429 );
+	$ss_t429        = $ss_updater_transient();
+	$ss_f429        = Github_Updater::filter_update_plugins( $ss_t429 );
+	$ss_cached_error = get_site_transient( Github_Updater::cache_key() );
+	$check( 'Update 0.1.5: GitHub 429 fails safely and caches failure briefly', $ss_f429 === $ss_t429 && is_array( $ss_cached_error ) && false === $ss_cached_error['ok'] );
+
+	$ss_updater_set( 'v9.9.9', $ss_updater_asset() );
+	$ss_info = apply_filters( 'plugins_api', false, 'plugin_information', (object) array( 'slug' => 'secondseal' ) );
+	$check(
+		'Update 0.1.5: plugins_api returns changelog, URL and version',
+		is_object( $ss_info )
+			&& '9.9.9' === $ss_info->version
+			&& 'https://github.com/example/secondseal-test/releases/download/v9.9.9/secondseal.zip' === $ss_info->download_link
+			&& 'https://github.com/example/secondseal-test/releases/tag/v9.9.9' === $ss_info->homepage
+			&& false !== strpos( (string) ( $ss_info->sections['changelog'] ?? '' ), 'Test changelog entry' )
+	);
+	$ss_info_other = apply_filters( 'plugins_api', false, 'plugin_information', (object) array( 'slug' => 'other-plugin' ) );
+	$check( 'Update 0.1.5: plugins_api ignores other plugin slugs', false === $ss_info_other );
+
+	$ss_updater_set( 'Release', $ss_updater_asset() );
+	$ss_info_bad = apply_filters( 'plugins_api', false, 'plugin_information', (object) array( 'slug' => 'secondseal' ) );
+	$check( 'Update 0.1.5: plugins_api ignores non-semver release', false === $ss_info_bad );
+
+	$ss_updater_set( 'v9.9.9', $ss_updater_asset() );
+	$ss_count_before_disable = $ss_updater_http['count'];
+	add_filter( 'secondseal_github_updates_enabled', '__return_false', 20 );
+	$ss_t_disabled            = $ss_updater_transient();
+	$ss_f_disabled            = Github_Updater::filter_update_plugins( $ss_t_disabled );
+	$ss_info_disabled         = apply_filters( 'plugins_api', false, 'plugin_information', (object) array( 'slug' => 'secondseal' ) );
+	$check( 'Update 0.1.5: disable filter stops offers and HTTP requests', $ss_f_disabled === $ss_t_disabled && false === $ss_info_disabled && $ss_updater_http['count'] === $ss_count_before_disable );
+	remove_filter( 'secondseal_github_updates_enabled', '__return_false', 20 );
+
+	Github_Updater::clear_cache();
+	remove_all_filters( 'pre_http_request' );
+	remove_all_filters( 'secondseal_github_updates_enabled' );
+	remove_all_filters( 'secondseal_github_repository' );
+	delete_option( Github_Updater::OPTION_ATTEMPT );
+	delete_option( Github_Updater::OPTION_BLOCKED );
+
 	// BLUE-10 / R-08: uninstall cleans options, transients and user meta.
 	$u_uninstall = ss_new_user( 'ss_uninstall' );
 	ss_enable_totp( (int) $u_uninstall->ID );
 	User::generate_backup_codes( (int) $u_uninstall->ID );
 	User::store_display_codes( (int) $u_uninstall->ID, array( 'AAAA-BBBB' ) );
 	set_transient( 'twofactor_wp_rl_user_' . $u_uninstall->ID, array( 'failures' => 1 ), 300 );
+	update_option( Github_Updater::OPTION_BLOCKED, array( 'version' => '9.9.9' ), false );
+	set_transient( 'secondseal_github_release_test', array( 'ok' => true ), 300 );
 	if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 		define( 'WP_UNINSTALL_PLUGIN', dirname( __DIR__ ) . '/uninstall.php' );
 	}
@@ -1407,6 +1692,9 @@ try {
 	$check(
 		'BLUE-10 uninstall removes option, plugin transients and user meta',
 		false === get_option( Plugin::OPTION )
+			&& false === get_option( Github_Updater::OPTION_BLOCKED )
+			&& false === get_option( Github_Updater::OPTION_ATTEMPT )
+			&& false === get_transient( 'secondseal_github_release_test' )
 			&& false === get_transient( 'twofactor_wp_backup_' . $u_uninstall->ID )
 			&& false === get_transient( 'twofactor_wp_rl_user_' . $u_uninstall->ID )
 			&& '' === (string) get_user_meta( (int) $u_uninstall->ID, User::META_SECRET, true )

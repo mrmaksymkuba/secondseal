@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       SecondSeal – Two-Factor Authentication
  * Description:       Two-factor authentication for WordPress: authenticator app, email code and static password, with backup codes.
- * Version:           0.1.4
+ * Version:           0.1.5
  * Requires at least: 6.5
  * Requires PHP:      7.4
  * Author:            Maksym Kuba
@@ -22,12 +22,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SECONDSEAL_VERSION', '0.1.4' );
+define( 'SECONDSEAL_VERSION', '0.1.5' );
 define( 'SECONDSEAL_FILE', __FILE__ );
 define( 'SECONDSEAL_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SECONDSEAL_URL', plugin_dir_url( __FILE__ ) );
 
 require_once SECONDSEAL_DIR . 'includes/class-plugin.php';
+require_once SECONDSEAL_DIR . 'includes/class-github-updater.php';
 require_once SECONDSEAL_DIR . 'includes/class-donate.php';
 require_once SECONDSEAL_DIR . 'includes/class-activator.php';
 require_once SECONDSEAL_DIR . 'includes/class-totp.php';

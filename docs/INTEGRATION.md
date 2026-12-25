@@ -341,6 +341,15 @@ add_filter(
   `secondseal_challenge_ip_attempts` (20).
 - `secondseal_email_cooldown` (60 s), `secondseal_email_send_window` (900 s),
   `secondseal_email_max_sends` (5 per window).
+- `secondseal_github_updates_enabled` (default `false`; the
+  `SECONDSEAL_GITHUB_UPDATES` constant enables it too),
+  `secondseal_github_repository` (array `owner`/`repo` or `"owner/repo"`,
+  default `mrmaksymkuba/secondseal`), `secondseal_github_updates_cache_ttl`
+  (43200 s), `secondseal_github_updates_error_cache_ttl` (900 s). The updater
+  is off by default so WordPress.org installs keep updating from the
+  directory; see the Updates section in README.md. Action:
+  `secondseal_github_updater_log( $message )` fires on update-loop
+  suppression (logged without secrets).
 
 ## Trusted devices and revocation
 

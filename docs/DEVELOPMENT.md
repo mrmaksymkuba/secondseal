@@ -17,6 +17,7 @@ includes/
   class-rate-limiter.php     per-user/per-IP лічильники, lockout, ліміт pending/email
   class-auth.php             gate входу, pending-крок, trusted-device cookie
   class-api.php              публічні функції secondseal_*
+  class-github-updater.php   опційний GitHub Releases updater (типово вимкнений)
   class-donate.php           Whop / Paymento посилання
 providers/                   TOTP, email, static — по класу на метод
 admin/
@@ -28,6 +29,7 @@ assets/                      адмін-CSS, login-CSS, рендер QR, коп�
 docs/                        цей файл, INTEGRATION.md
 tests/                       unit.php (без WP), lab-tests.php (WP), race-worker.php, run-all.php
 tools/                       make-assets.py, package.ps1
+.github/workflows/           release.yml (тег vX.Y.Z → перевірки → secondseal.zip → GitHub Release)
 ```
 
 ## Ключові рішення
@@ -48,6 +50,8 @@ tools/                       make-assets.py, package.ps1
 - **Pending TOTP secret** має TTL 30 хв (`User::PENDING_TTL`), шифрується разом із timestamp; прострочений або legacy без timestamp чиститься при читанні.
 - **Форми не всередині профілю**: `show_user_profile` рендериться всередині `<form id="your-profile">`, тому керування винесено на власну сторінку `profile.php?page=secondseal-profile`. Інакше браузер викидає вкладені `<form>`.
 - **`register_activation_hook` на рівні файлу**, не в `plugins_loaded`: під час активації WP підключає файл уже після `plugins_loaded`.
+- **Опційний GitHub-updater (`Github_Updater`)** — типово вимкнений, щоб WP.org-збірка не конфліктувала з каталогом. Вмикається константою `SECONDSEAL_GITHUB_UPDATES` або фільтром `secondseal_github_updates_enabled` (лише для GitHub-дистрибуції). Інтеграція — `pre_set_site_transient_update_plugins` + `plugins_api` (без заголовка `Update URI`, інакше WP.org-оновлення вимикаються). Запит до `GET https://api.github.com/repos/<owner>/<repo>/releases/latest` (`secondseal_github_repository` для тестів), `wp_remote_get` з User-Agent, timeout 8 с, кеш у site transient 12 год (помилки 15 хв), ключ включає owner/repo/версію плагіна й скидається після `upgrader_process_complete`. Беруться лише semver-теги `v?X.Y.Z`; не-semver (`Release`) ігноруються; `package` — тільки `.zip`-ассет (пріоритет `secondseal.zip`) з HTTPS `github.com`/`githubusercontent.com`, без fallback на zipball (він розпаковується в `secondseal-<tag>/`). Захист від циклу: якщо після спроби оновлення `Version` на диску не досягла цільової, версія блокується і пишеться лог. Якщо WP.org уже пропонує новішу версію, вона не перекривається. Публічний API без токенів/секретів.
+- **Release-процес:** `tools/package.ps1` збирає zip із коренем `secondseal/` без `.git`, `.github`, `tests`, `docs`, `tools`, `assets-src`; `.github/workflows/release.yml` на push тегу `vX.Y.Z` перевіряє відповідність `Version`/`SECONDSEAL_VERSION`/`Stable tag`, запускає `tests/run-all.php`, збирає `secondseal.zip` і публікує GitHub Release з ассетом. Старий реліз `Release`/`1.0.2` без ассета оновлювач ігнорує.
 
 ## Перевірки
 
@@ -55,7 +59,7 @@ tools/                       make-assets.py, package.ps1
 # синтаксис (усі PHP-файли)
 Get-ChildItem -Recurse -Filter *.php | ForEach-Object { php -l $_.FullName }
 
-# unit-перевірки без WordPress (TOTP RFC 6238, Base32, Crypto v2/AAD/fail-closed)
+# unit-перевірки без WordPress (TOTP RFC 6238, Base32, Crypto v2/AAD/fail-closed, pure-хелпери GitHub-updater)
 php tests/unit.php
 
 # lint + unit (+ lab, якщо знайдено wp-load.php або задано SECONDSEAL_WP_LOAD)
@@ -70,7 +74,7 @@ php tests/run-all.php
 1. Скопіювати папку плагіна в `<wp-content>/plugins/secondseal` і активувати плагін (`wp plugin activate secondseal`).
 2. Запустити `php <wp-content>/plugins/secondseal/tests/run-all.php` (або задати `SECONDSEAL_WP_LOAD=/path/to/wp-load.php` для `tests/lab-tests.php`).
 
-`tests/lab-tests.php` перевіряє централізований gate, trusted-device cookie, fail-closed crypto, re-auth/static, opt-in trust, role-scope epoch, uninstall, регресію TOTP/backup/email/static/XML-RPC/wp-login і **паралельні** race-кейси: 12 дочірніх PHP-процесів із файловим бар'єром (`tests/race-worker.php`) для однакових TOTP/backup/email-кодів, 12 неправильних спроб і паралельних стартів challenge, а також 12 одночасних HTTP POST із одним pending (TOTP/static/невірний код). Запускати треба саме через `php`, а не `wp eval`, бо WP-CLI є навмисним винятком із gate.
+`tests/lab-tests.php` перевіряє централізований gate, trusted-device cookie, fail-closed crypto, re-auth/static, opt-in trust, role-scope epoch, uninstall, опційний GitHub-updater (mock HTTP через `pre_http_request`: новіша/та сама/старіша версія, не-semver `Release`, відсутній/недовірений ассет, 500/429/таймаут/невалідний JSON, кеш, захист від циклу, фільтр вимкнення, `plugins_api`), регресію TOTP/backup/email/static/XML-RPC/wp-login і **паралельні** race-кейси: 12 дочірніх PHP-процесів із файловим бар'єром (`tests/race-worker.php`) для однакових TOTP/backup/email-кодів, 12 неправильних спроб і паралельних стартів challenge, а також 12 одночасних HTTP POST із одним pending (TOTP/static/невірний код). Запускати треба саме через `php`, а не `wp eval`, бо WP-CLI є навмисним винятком із gate.
 
 CI-чекліст (без платних сервісів і нових залежностей): `php -l` усіх PHP-файлів → `php tests/run-all.php` на хості → у WordPress-середовищі `php tests/run-all.php` (lint + unit + lab). WPCS/PHPCS у репозиторії не налаштований.
 
@@ -81,5 +85,8 @@ CI-чекліст (без платних сервісів і нових зале
 ## Реліз
 
 1. Підняти `Version` у `secondseal.php`, `SECONDSEAL_VERSION` і `Stable tag` у `readme.txt`, оновити changelog.
-2. `.\tools\package.ps1`
-3. Тег/реліз і публікація — лише за рішенням власника.
+2. Закомітити зміни й запушити тег `vX.Y.Z` (наприклад, `git tag v0.1.5 && git push origin v0.1.5`).
+3. GitHub Actions (`.github/workflows/release.yml`) перевіряє, що тег = версії плагіна, запускає `php tests/run-all.php`, збирає `secondseal.zip` через `tools/package.ps1` (корінь `secondseal/`, без tests/docs/.github/tools/assets-src) і створює GitHub Release з ассетом `secondseal.zip`.
+4. Вручну zip можна зібрати так: `.\tools\package.ps1 -Output secondseal.zip`.
+
+WP.org-збірка оновлюється через каталог WordPress.org (GitHub-updater типово вимкнений). GitHub-дистрибуція вмикає його константою `SECONDSEAL_GITHUB_UPDATES` або фільтром `secondseal_github_updates_enabled`; старі релізи з не-semver тегом (`Release`/1.0.2) або без `secondseal.zip` ігноруються. Не створювати тегів/релізів без рішення власника.

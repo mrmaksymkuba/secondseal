@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force $target | Out-Null
 
 Get-ChildItem $plugin -Force | Copy-Item -Destination $target -Recurse -Force
 
-foreach ($exclude in @('.git', '.gitignore', 'tools', 'assets-src', 'node_modules', 'vendor')) {
+foreach ($exclude in @('.git', '.gitignore', '.github', 'tools', 'tests', 'docs', 'assets-src', 'node_modules', 'vendor')) {
     $path = Join-Path $target $exclude
     if (Test-Path $path) {
         Remove-Item $path -Recurse -Force
@@ -47,6 +47,11 @@ foreach ($exclude in @('.git', '.gitignore', 'tools', 'assets-src', 'node_module
 Get-ChildItem (Join-Path $target 'languages') -Filter 'mt-*.json' -ErrorAction SilentlyContinue | Remove-Item -Force
 Remove-Item (Join-Path $target 'languages\uk-map.json') -Force -ErrorAction SilentlyContinue
 Get-ChildItem $target -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+
+$outDir = Split-Path -Parent $Output
+if ($outDir -and -not (Test-Path $outDir)) {
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+}
 
 if (Test-Path $Output) {
     Remove-Item $Output -Force

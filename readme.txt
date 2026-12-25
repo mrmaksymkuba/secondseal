@@ -4,7 +4,7 @@ Tags: two-factor authentication, 2fa, totp, login security, email code
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.1.4
+Stable tag: 0.1.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,7 +31,7 @@ SecondSeal adds a second login step. Each user can turn on one or several method
 * Password logins outside wp-login.php through wp_signon()/wp_authenticate() are gated too: a 2FA account gets a `secondseal_2fa_required` error instead of a session. Application passwords stay exempt; XML-RPC password authentication is refused for 2FA accounts.
 * Trusted-device cookies are opt-in ("Trust this browser", 30 days by default) and bound to a server-side trust epoch and the password hash; reset, disable, re-enrollment, password change, changing role scope or "Forget trusted devices" revokes every trusted browser for the user. Logout clears the current browser's trust cookie.
 * Sensitive management actions (enable, confirm, disable, reset, backup codes, static password) require the acting user's current password again.
-* No outbound requests by default: manual setup key and otpauth:// link always work, and no third-party service or telemetry is used. QR rendering uses a local bundled asset.
+* No outbound requests by default: manual setup key and otpauth:// link always work, and no third-party service or telemetry is used. The optional GitHub Releases updater is off by default and, when enabled, only contacts the public GitHub API to check releases and downloads the release ZIP (no account, no token). QR rendering uses a local bundled asset.
 
 = Admin =
 
@@ -68,7 +68,7 @@ The second-factor check is reusable in your own theme, plugin, custom login form
 * `secondseal_send_email_code( $user )` - sends a fresh email code (still respects the cooldown and per-window cap).
 * `secondseal_trust_device( $user )` / `secondseal_forget_device( $user_id = 0 )` - manage/revoke opt-in browser trust (30 days by default; `secondseal_trust_days` shortens it or 0 disables).
 
-Hooks: `secondseal_verified`, `secondseal_user_enabled`, `secondseal_user_disabled`, `secondseal_device_trusted`, `secondseal_2fa_required`, `secondseal_2fa_failed`, `secondseal_2fa_locked`. Filters: `secondseal_providers` (add your own second factor), `secondseal_trust_days`, `secondseal_enforce_roles`, `secondseal_enforce_for_user`, `secondseal_bypass_2fa_gate`, `secondseal_2fa_required_error`, and the rate-limit/email filters documented in docs/INTEGRATION.md.
+Hooks: `secondseal_verified`, `secondseal_user_enabled`, `secondseal_user_disabled`, `secondseal_device_trusted`, `secondseal_2fa_required`, `secondseal_2fa_failed`, `secondseal_2fa_locked`. Filters: `secondseal_providers` (add your own second factor), `secondseal_trust_days`, `secondseal_enforce_roles`, `secondseal_enforce_for_user`, `secondseal_bypass_2fa_gate`, `secondseal_2fa_required_error`, `secondseal_github_updates_enabled`, `secondseal_github_repository`, and the rate-limit/email filters documented in docs/INTEGRATION.md.
 
 Full snippets and the template-vs-enforcement guide live in docs/INTEGRATION.md, 2FA with WP → For Developers, and README.md.
 
@@ -98,7 +98,16 @@ No. The TOTP secret is encrypted before it is written to user meta (AES-256-GCM 
 
 Some sites have no reliable email and users without phones. It is opt-in per user, and the UI states plainly that it is the weakest method.
 
+= Does the plugin make outbound requests? =
+
+By default no: nothing leaves the server. WordPress.org installs update through the WordPress.org plugin directory. For GitHub-distributed installs there is an optional GitHub Releases updater, disabled by default. Enable it with `define( 'SECONDSEAL_GITHUB_UPDATES', true );` in wp-config.php or the `secondseal_github_updates_enabled` filter; it queries the public GitHub API for the latest release, accepts only semver tags (`vX.Y.Z`) with a `secondseal.zip` asset on HTTPS GitHub hosts, caches the response for 12 hours, and sends no account, token or site data.
+
 == Changelog ==
+
+= 0.1.5 =
+* Feature: optional opt-in GitHub Releases updater (`SECONDSEAL_GITHUB_UPDATES` / `secondseal_github_updates_enabled`, off by default). It reads semver `vX.Y.Z` tags, requires a `.zip` release asset (preferring `secondseal.zip`) on HTTPS `github.com`/`githubusercontent.com`, caches the release for 12 hours (failures 15 minutes), ignores non-semver or asset-less releases, validates `plugins_api` details, has an update-loop guard, and leaves WordPress.org updates untouched when disabled. No `Update URI` header is added.
+* Release process: `.github/workflows/release.yml` validates that a pushed `vX.Y.Z` tag matches `Version`/`SECONDSEAL_VERSION`/`Stable tag`, runs lint/unit checks, builds `secondseal.zip` with root `secondseal/` via `tools/package.ps1`, and publishes the GitHub Release asset. The legacy `Release` / `1.0.2` release without an asset is ignored.
+* Tests: unit 28/28 and WordPress integration 189/189 including new updater checks (newer/same/older versions, non-semver `Release`, missing/untrusted asset, 500/429/timeout/invalid JSON, cache, loop guard, enable/disable filter, `plugins_api`).
 
 = 0.1.4 =
 * Security (atomic codes and rate limits): atomic cross-request locking for one-time code consumption (TOTP replay slice, backup codes, email OTP), pending-login state, pending tries and rate-limit counters; a code/pending can only be spent once under parallel HTTP/PHP requests, and parallel wrong attempts trigger lockout. Successful checks clear both user and IP counters; reset/disable clears rate-limit, challenge, pending and code state.
