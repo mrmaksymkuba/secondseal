@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Validate tag and plugin version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag ${tag} must look like vX.Y.Z"
+            exit 1
+          fi
+          version="${tag#v}"
+          header_version="$(sed -nE 's/^ \* Version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' secondseal.php | head -n1)"
+          constant_version="$(sed -nE "s/.*define\( 'SECONDSEAL_VERSION', '([0-9]+\.[0-9]+\.[0-9]+)' \).*/\1/p" secondseal.php | head -n1)"
+          stable_tag="$(sed -nE 's/^Stable tag:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' readme.txt | head -n1)"
+          if [[ "$header_version" != "$version" || "$constant_version" != "$version" || "$stable_tag" != "$version" ]]; then
+            echo "::error::Tag ${tag} does not match plugin version (header=${header_version}, constant=${constant_version}, stable=${stable_tag})"
+            exit 1
+          fi
+          echo "Version ${version} matches the tag."
+
+      - name: Lint and run unit checks
+        run: php tests/run-all.php
+
+      - name: Build secondseal.zip
+        shell: pwsh
+        run: ./tools/package.ps1 -Output "${{ github.workspace }}/dist/secondseal.zip"
+
+      - name: Verify ZIP root and contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile
+
+          with zipfile.ZipFile('dist/secondseal.zip') as archive:
+              names = archive.namelist()
+
+          assert names, 'ZIP is empty'
+          assert all(name.startswith('secondseal/') for name in names), names[:5]
+          assert 'secondseal/secondseal.php' in names, 'missing plugin bootstrap'
+          for blocked in ('tests/', 'docs/', 'tools/', 'assets-src/', '.github/'):
+              assert not any(name.startswith('secondseal/' + blocked) for name in names), blocked
+          print(f'ZIP OK: {len(names)} entries, root secondseal/')
+          PY
+
+      - name: Publish GitHub Release with secondseal.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/secondseal.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/secondseal.zip \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi

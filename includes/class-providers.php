@@ -63,6 +63,12 @@ final class Providers {
 	 * @return array<string, Provider>
 	 */
 	public static function enabled_for( int $user_id ): array {
+		$user = get_user_by( 'id', $user_id );
+
+		if ( ! $user instanceof \WP_User || ! Plugin::is_2fa_enforced_for_user( $user ) ) {
+			return array();
+		}
+
 		$enabled = array();
 
 		foreach ( self::all() as $slug => $provider ) {
