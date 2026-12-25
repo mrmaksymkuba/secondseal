@@ -51,15 +51,7 @@ final class Totp_Provider extends Provider {
 			return false;
 		}
 
-		$last = (int) get_user_meta( $user_id, User::META_LAST, true );
-
-		if ( $slice <= $last ) {
-			return false; // Replay of a code that was already used.
-		}
-
-		update_user_meta( $user_id, User::META_LAST, (string) $slice );
-
-		return true;
+		return User::consume_totp_slice( $user_id, (int) $slice );
 	}
 
 	public function forget( int $user_id ): void {

@@ -46,7 +46,7 @@ final class Admin {
 	 * @return string[]
 	 */
 	public function user_row_actions( array $actions, \WP_User $user ): array {
-		if ( ! current_user_can( 'edit_users' ) ) {
+		if ( ! Manager::can_manage_user( (int) $user->ID ) ) {
 			return $actions;
 		}
 
@@ -170,8 +170,16 @@ final class Admin {
 
 		add_settings_field(
 			'twofactor_wp_require',
-			__( 'Who should enable 2FA', 'secondseal' ),
+			__( 'Who should be reminded to set up 2FA', 'secondseal' ),
 			array( $this, 'field_require' ),
+			'secondseal-settings',
+			'twofactor_wp_main'
+		);
+
+		add_settings_field(
+			'twofactor_wp_enforce_roles',
+			__( 'Require 2FA for roles', 'secondseal' ),
+			array( $this, 'field_enforce_roles' ),
 			'secondseal-settings',
 			'twofactor_wp_main'
 		);
@@ -179,14 +187,41 @@ final class Admin {
 
 	/**
 	 * @param mixed $input Raw form value.
-	 * @return array<string, string>
+	 * @return array<string, mixed>
 	 */
 	public function sanitize( $input ): array {
 		$input   = is_array( $input ) ? $input : array();
 		$allowed = array( 'none', 'administrators', 'all' );
 		$require = isset( $input['require'] ) ? sanitize_key( (string) $input['require'] ) : 'none';
+		$clean   = array( 'require' => in_array( $require, $allowed, true ) ? $require : 'none' );
 
-		return array( 'require' => in_array( $require, $allowed, true ) ? $require : 'none' );
+		if ( array_key_exists( 'enforce_roles_submitted', $input ) || array_key_exists( 'enforce_roles', $input ) ) {
+			$available = array_keys( wp_roles()->get_names() );
+			$selected  = isset( $input['enforce_roles'] ) && is_array( $input['enforce_roles'] ) ? $input['enforce_roles'] : array();
+			$roles     = array();
+
+			foreach ( $selected as $role ) {
+				if ( is_string( $role ) ) {
+					$role = sanitize_key( wp_unslash( $role ) );
+
+					if ( in_array( $role, $available, true ) ) {
+						$roles[] = $role;
+					}
+				}
+			}
+
+			$clean['enforce_roles'] = array_values( array_unique( $roles ) );
+		} else {
+			// Preserve the existing role scope when only `require` is updated
+			// programmatically (update_option, tests, etc.).
+			$existing = Plugin::option( 'enforce_roles', null );
+
+			if ( is_array( $existing ) ) {
+				$clean['enforce_roles'] = $existing;
+			}
+		}
+
+		return $clean;
 	}
 
 	public function field_require(): void {
@@ -212,7 +247,44 @@ final class Admin {
 
 		printf(
 			'<p class="description">%s</p>',
-			esc_html__( 'Users in this group get a reminder until they set up 2FA. Nobody is locked out for a missing setup — only for a missing code once 2FA is on.', 'secondseal' )
+			esc_html__( 'This only controls the reminder in wp-admin. It never locks out users who have not set up 2FA; anyone who turns on 2FA themselves is still asked for a code at sign-in. To stop 2FA for a role entirely, uncheck it under “Require 2FA for roles” below.', 'secondseal' )
+		);
+	}
+
+	public function field_enforce_roles(): void {
+		$role_names = wp_roles()->get_names();
+		$stored     = Plugin::option( 'enforce_roles', null );
+		$enforced   = is_array( $stored )
+			? array_values( array_filter( array_map( 'sanitize_key', array_filter( $stored, 'is_string' ) ) ) )
+			: array_keys( $role_names );
+
+		printf(
+			'<input type="hidden" name="%1$s[enforce_roles_submitted]" value="1" />',
+			esc_attr( Plugin::OPTION )
+		);
+
+		echo '<fieldset id="secondseal-enforce-roles">';
+
+		foreach ( $role_names as $slug => $name ) {
+			printf(
+				'<label style="display:block;margin-bottom:4px;"><input type="checkbox" name="%1$s[enforce_roles][]" value="%2$s"%3$s /> %4$s</label>',
+				esc_attr( Plugin::OPTION ),
+				esc_attr( $slug ),
+				checked( in_array( $slug, $enforced, true ), true, false ),
+				esc_html( $name )
+			);
+		}
+
+		echo '</fieldset>';
+
+		printf(
+			'<p class="description">%s</p>',
+			esc_html__( 'Safe default: every role is checked, so any user who enables 2FA is asked for a code. Unchecking a role disables 2FA for users whose roles are all unchecked (they sign in with a password only, existing methods are ignored and new methods cannot be enabled); multi-role users stay covered if any of their roles is checked. To forbid 2FA for a role completely, uncheck it here and reset existing methods if you want the stored secrets removed. The secondseal_enforce_roles filter can override this list in code.', 'secondseal' )
+		);
+
+		printf(
+			'<p class="description">%s</p>',
+			esc_html__( 'Opt-in is preserved: administrators can still enable and use 2FA, and unchecking “Administrators” would disable 2FA for admins too (not recommended).', 'secondseal' )
 		);
 	}
 
@@ -265,7 +337,7 @@ final class Admin {
 
 		$user = wp_get_current_user();
 
-		if ( ! $user instanceof \WP_User || User::is_enabled( (int) $user->ID ) ) {
+		if ( ! $user instanceof \WP_User || User::is_enabled( (int) $user->ID ) || ! Plugin::is_2fa_enforced_for_user( $user ) ) {
 			return;
 		}
 
@@ -332,6 +404,10 @@ final class Admin {
 
 			if ( ! $target instanceof \WP_User ) {
 				wp_die( esc_html__( 'User not found.', 'secondseal' ), 404 );
+			}
+
+			if ( ! Manager::can_manage_user( $user_id ) ) {
+				wp_die( esc_html__( 'You are not allowed to do that.', 'secondseal' ), 403 );
 			}
 
 			require SECONDSEAL_DIR . 'admin/views/user-detail.php';

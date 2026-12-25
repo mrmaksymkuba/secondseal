@@ -21,7 +21,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class Static_Provider extends Provider {
 
-	public const MIN_LENGTH = 8;
+	public const MIN_LENGTH = 12;
+	public const MAX_BYTES  = 72;
 
 	public function slug(): string {
 		return 'static';
@@ -37,6 +38,33 @@ final class Static_Provider extends Provider {
 
 	public function is_configured( int $user_id ): bool {
 		return '' !== (string) get_user_meta( $user_id, User::META_STATIC, true );
+	}
+
+	/**
+	 * Validates a new static password. Returns '' when acceptable, or an
+	 * error flag mapped to a user-facing message by the admin UI.
+	 *
+	 * @param string   $password Raw submitted static password.
+	 * @param \WP_User $user     Account the static password belongs to.
+	 */
+	public static function validate_password( string $password, \WP_User $user ): string {
+		if ( '' === $password || $password !== trim( $password ) || preg_match( '/\s/', $password ) ) {
+			return 'whitespace_password';
+		}
+
+		if ( strlen( $password ) < self::MIN_LENGTH ) {
+			return 'weak_password';
+		}
+
+		if ( strlen( $password ) > self::MAX_BYTES ) {
+			return 'long_password';
+		}
+
+		if ( wp_check_password( $password, (string) $user->user_pass, (int) $user->ID ) ) {
+			return 'static_equals_account';
+		}
+
+		return '';
 	}
 
 	public function verify( int $user_id, string $code ): bool {

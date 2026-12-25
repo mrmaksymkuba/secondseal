@@ -47,4 +47,9 @@ final class Email_Provider extends Provider {
 	public function verify( int $user_id, string $code ): bool {
 		return Mailer::verify( $user_id, $code );
 	}
+
+	public function forget( int $user_id ): void {
+		delete_transient( 'twofactor_wp_email_' . $user_id );
+		delete_transient( 'twofactor_wp_email_sends_' . $user_id );
+	}
 }
